@@ -525,6 +525,7 @@ enum special_options {
 	ParityCount,	/* raidkm: number of parity disks (m); replaces packing m into --layout */
 	Integrity,	/* raidkm: native per-block checksum (--checksum / --integrity) */
 	RowMap,		/* raidkm: row state map (--row-map) */
+	LostList,	/* raidkm: lost list (--lost-list) */
 	Snapshots,	/* raidkm: native snapshots (--snapshots=<reserve %>) */
 	SnapshotCmd,	/* raidkm: "--snapshot" not as the first argument */
 	GroupWidth,	/* raidkm declustered: group width g = k + m */
@@ -717,6 +718,9 @@ struct shape {
 	int	raidkm_rotating;	/* UnSet = default rotating; 0 = parity-last; 1 = rotating */
 	int	raidkm_csum;		/* UnSet/0 = off; 1 = native CRC-32C (--checksum) */
 	int	raidkm_rowmap;		/* UnSet/0 = off; 1 = row state map (--row-map) */
+	int	raidkm_lost;		/* UnSet/0 = off; 1 = lost list (--lost-list);
+					 * 2 = with the stash (--lost-list=stash);
+					 * 3 = stash for metadata writes (=stash-meta) */
 	int	raidkm_snap_pct;	/* 0 = off; 1..90 = snapshots, reserve % */
 	int	raidkm_declustered;	/* UnSet/0 = off; 1 = --layout=declustered */
 	int	dcl_group_width;	/* g = k + m; required when declustered */
@@ -2046,6 +2050,37 @@ static inline int xasprintf(char **strp, const char *fmt, ...) {
  * rows; the rest takes the rows snapshots keep.  mdadm zeroes the region and,
  * at create, writes a header with R = 0 that the kernel completes. */
 #define	RAIDKM_LAYOUT_SNAP	(0x1000)
+/* Lost list (bit 13, --lost-list): the 4 KiB blocks a dirty + degraded start
+ * found it cannot rebuild (km/raid_km_lost.h), so the array starts and serves
+ * read errors for them instead of refusing or serving wrong data.  A fixed
+ * reserve of RAIDKM_LOST_SECTORS first in the tail (after the rkdcl chunk,
+ * before the CRC region): two copies of a header page and 127 entry pages. */
+#define	RAIDKM_LAYOUT_LOST	(0x2000)
+#define	RAIDKM_LOST_SECTORS	(2048)
+/* Stash mode (bit 14, --lost-list=stash, needs the lost list): partial-stripe
+ * writes first put their new data and a version record in a ring on the
+ * members they touch (km/raid_km_stash.h), so a dirty + degraded start puts
+ * half-written stripes right instead of listing them.  The rings,
+ * RAIDKM_STASH_SECTORS per member, follow the lost list in the same reserve. */
+#define	RAIDKM_LAYOUT_STASH	(0x4000)
+/* --lost-list=stash-meta: the stash covers metadata (REQ_META) writes, and
+ * partial writes into rows that hold metadata: the metadata-row map,
+ * RAIDKM_STASH_MAP_SECTORS per member after the rings (two copies of a bit
+ * per row; km/raid_km_stash.h rk_smap_*).  Zeroed at create: no bit set. */
+#define	RAIDKM_LAYOUT_STASH_META	(0x8000)
+#define	RAIDKM_STASH_SECTORS	(65536)
+#define	RAIDKM_STASH_MAP_SECTORS	(16384)
+/* the lost list reserve, the stash rings and the row map included */
+static inline unsigned long long rk_lost_reserve(unsigned int layout)
+{
+	if (!(layout & RAIDKM_LAYOUT_LOST))
+		return 0;
+	return RAIDKM_LOST_SECTORS +
+	       (layout & RAIDKM_LAYOUT_STASH ? RAIDKM_STASH_SECTORS : 0) +
+	       ((layout & RAIDKM_LAYOUT_STASH) &&
+		(layout & RAIDKM_LAYOUT_STASH_META) ?
+		RAIDKM_STASH_MAP_SECTORS : 0);
+}
 #define	RKSN_BODY		(4096 - 16)
 #define	RKSN_MAGIC_HDR		0x524b5348U	/* "RKSH" */
 #define	RKSN_VERSION		1

@@ -332,6 +332,7 @@ static inline unsigned int choose_ppl_space(int chunk)
  * data_offset (rk_tail_sectors(), below) */
 struct rk_tail {
 	unsigned long long dcl;		/* the rkdcl block's chunk */
+	unsigned long long lost;	/* the lost list */
 	unsigned long long csum;	/* the CRC region */
 	unsigned long long map;		/* the row map */
 	unsigned long long snap;	/* the snapshot metadata */
@@ -575,6 +576,21 @@ static void examine_super1(struct supertype *st, char *homehost)
 			printf("        Row Map : on (unused rows are skipped)\n");
 		if (rkl & RAIDKM_LAYOUT_SNAP)
 			printf("      Snapshots : on (md/rk_snap; reserve rows past the array size)\n");
+		if (rkl & RAIDKM_LAYOUT_LOST) {
+			struct rk_tail t;
+
+			rk_tail_sectors(sb, &t);
+			printf("      Lost List : on (md/rk_lost; at %llu sectors past the data start)\n",
+			       t.lost);
+			if (rkl & RAIDKM_LAYOUT_STASH)
+				printf("     Lost Stash : on, %s (md/rk_stash; %d KiB ring per member after the list%s)\n",
+				       rkl & RAIDKM_LAYOUT_STASH_META ?
+				       "metadata writes + metadata rows" :
+				       "every partial-stripe write",
+				       RAIDKM_STASH_SECTORS / 2,
+				       rkl & RAIDKM_LAYOUT_STASH_META ?
+				       ", then the metadata-row map" : "");
+		}
 		if (rkl & (RAIDKM_LAYOUT_CSUM | RAIDKM_LAYOUT_ROWMAP)) {
 			/* the same numbers as md/rk_rowmap csum_region,
 			 * map_region, snap_region (-1: none) */
@@ -2067,6 +2083,7 @@ static unsigned long long rkrm_pages(unsigned long long rows)
  * this order, each region only with its layout bit (where mdadm works
  * out where they start):
  *   the rkdcl block's chunk (declustered),
+ *   the lost list (--lost-list; RAIDKM_LOST_SECTORS),
  *   the CRC region (--checksum; to the device end, or with the row map
  *     rkcs_reserve() long),
  *   the row map (--row-map; rkrm_pages(rows) pages),
@@ -2084,7 +2101,8 @@ static void rk_tail_sectors(struct mdp_superblock_1 *sb, struct rk_tail *t)
 	unsigned long long comp = rk_comp_sectors(sb);
 
 	t->dcl = comp;
-	t->csum = comp + (layout & RAIDKM_LAYOUT_DCL ? chunk : 0);
+	t->lost = comp + (layout & RAIDKM_LAYOUT_DCL ? chunk : 0);
+	t->csum = t->lost + rk_lost_reserve(layout);
 	/* the CRC region has a fixed size only with the row map (snapshots
 	 * imply it); without, it runs to the device end and nothing follows */
 	t->map = t->csum +
@@ -2104,6 +2122,14 @@ static unsigned long long rkcs_off1(struct mdp_superblock_1 *sb)
 
 	rk_tail_sectors(sb, &t);
 	return (__le64_to_cpu(sb->data_offset) + t.csum) << 9;
+}
+
+static unsigned long long rklost_off1(struct mdp_superblock_1 *sb)
+{
+	struct rk_tail t;
+
+	rk_tail_sectors(sb, &t);
+	return (__le64_to_cpu(sb->data_offset) + t.lost) << 9;
 }
 
 static unsigned long long rkrm_off1(struct mdp_superblock_1 *sb)
@@ -2153,6 +2179,32 @@ static int write_init_rkdcl(struct supertype *st, int fd)
 		pr_err("failed to write the declustered metadata block\n");
 		ret = 1;
 	}
+	free(buf);
+	return ret;
+}
+
+/* raidkm --lost-list: zero the lost list, at create and for a disk --add'ed
+ * later (a --re-add keeps its copy: the kernel takes the newest generation
+ * any member has).  An all-zero header is a copy never written. */
+static int write_init_rklost(struct supertype *st, int fd)
+{
+	unsigned long long off = rklost_off1(st->sb);
+	struct mdp_superblock_1 *sb = st->sb;
+	unsigned long long len =
+		rk_lost_reserve(__le32_to_cpu(sb->layout)) << 9;
+	void *buf;
+	int ret = 0, i;
+
+	if (posix_memalign(&buf, 4096, 65536) != 0)
+		return 1;
+	memset(buf, 0, 65536);
+	/* the stash rings too: a ring of zeros has no records */
+	for (i = 0; i < (int)(len / 65536) && !ret; i++)
+		if (pwrite(fd, buf, 65536, off + (unsigned long long)i * 65536) !=
+		    65536) {
+			pr_err("failed to zero the lost list\n");
+			ret = 1;
+		}
 	free(buf);
 	return ret;
 }
@@ -2593,6 +2645,13 @@ int raidkm_grow_snapshots(char *mddev, struct mddev_dev *devlist, int pct,
 		       mddev);
 		goto out;
 	}
+	/* the kernel refuses snapshots with the lost list, and the lost list
+	 * would not move with the tail: the array could not start again */
+	if (layout & RAIDKM_LAYOUT_LOST) {
+		pr_err("%s has a lost list (--lost-list): snapshots are not supported with it\n",
+		       mddev);
+		goto out;
+	}
 	chunk = __le32_to_cpu(ref->chunksize);
 	m = layout & RAIDKM_LAYOUT_M_MASK;
 	if (layout & RAIDKM_LAYOUT_DCL) {
@@ -2838,6 +2897,13 @@ static int write_init_super1(struct supertype *st)
 		       "--snapshots (it needs the row map)" : "--row-map");
 		return 1;
 	}
+	/* raidkm --lost-list: the same, first in the tail reserve */
+	if (__le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
+	    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_LOST) &&
+	    st->minor_version == 0) {
+		pr_err("--lost-list needs metadata 1.1 or 1.2 (1.0 keeps its superblock where the list goes)\n");
+		return 1;
+	}
 
 	for (di = st->info; di; di = di->next) {
 		if (di->disk.state & (1 << MD_DISK_FAULTY))
@@ -2971,9 +3037,32 @@ static int write_init_super1(struct supertype *st)
 			 * needs; and a member with no room for it is an error,
 			 * as the row map would land on the CRC region.  Clamp
 			 * the component size so it stays <= data_size. */
+			/* raidkm --lost-list: a fixed reserve, first in the
+			 * tail (after the rkdcl chunk), so every later region
+			 * starts rk_lost_reserve() further on (the list,
+			 * and the stash rings with --lost-list=stash) */
+			if (__le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
+			    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_LOST)) {
+				unsigned long long usable =
+					__le64_to_cpu(sb->data_size);
+				unsigned long long lr =
+					rk_lost_reserve(__le32_to_cpu(sb->layout));
+
+				if (usable <= 2 * lr) {
+					pr_err("%s has no room for the lost list (%llu KiB)\n",
+					       di->devname, lr / 2);
+					rv = 1;
+					goto error_out;
+				}
+				usable -= lr;
+				sb->data_size = __cpu_to_le64(usable);
+				if (__le64_to_cpu(sb->size) > usable)
+					sb->size = __cpu_to_le64(usable);
+			}
 			if (__le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
 			    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_CSUM)) {
-				unsigned long long usable = dsize - data_offset;
+				unsigned long long usable =
+					__le64_to_cpu(sb->data_size);
 				unsigned long long comp = usable, region;
 				bool rowmap = __le32_to_cpu(sb->layout) &
 					      RAIDKM_LAYOUT_ROWMAP;
@@ -3091,14 +3180,15 @@ static int write_init_super1(struct supertype *st)
 			}
 			if (__le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
 			    (__le32_to_cpu(sb->layout) &
-			     (RAIDKM_LAYOUT_ROWMAP | RAIDKM_LAYOUT_SNAP))) {
+			     (RAIDKM_LAYOUT_ROWMAP | RAIDKM_LAYOUT_SNAP |
+			      RAIDKM_LAYOUT_LOST))) {
 				/* a later member whose reserve shrank the size:
 				 * the ones written before sit at another offset.
 				 * After every clamp (the rkdcl one included):
 				 * the size the kernel will place the tail by */
 				if (rk_tail_size &&
 				    __le64_to_cpu(sb->size) != rk_tail_size) {
-					pr_err("%s is smaller than the members before it: no room for the row map / snapshot metadata at their size; give --size=%lluK or smaller\n",
+					pr_err("%s is smaller than the members before it: no room for the lost list / row map / snapshot metadata at their size; give --size=%lluK or smaller\n",
 					       di->devname,
 					       (unsigned long long)__le64_to_cpu(sb->size) / 2);
 					rv = 1;
@@ -3164,6 +3254,11 @@ static int write_init_super1(struct supertype *st)
 		    __le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
 		    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_DCL))
 			rv = write_init_rkdcl(st, di->fd);
+
+		if (rv == 0 &&
+		    __le32_to_cpu(sb->level) == LEVEL_RAIDKM &&
+		    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_LOST))
+			rv = write_init_rklost(st, di->fd);
 
 		if (rv == 0 &&
 		    __le32_to_cpu(sb->level) == LEVEL_RAIDKM &&

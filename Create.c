@@ -666,7 +666,38 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 		if (s->raidkm_snap_pct > 0)
 			s->raidkm_rowmap = 1;
 		s->layout |= (s->raidkm_rowmap == 1 ? RAIDKM_LAYOUT_ROWMAP : 0)
-			   | (s->raidkm_snap_pct > 0 ? RAIDKM_LAYOUT_SNAP : 0);
+			   | (s->raidkm_snap_pct > 0 ? RAIDKM_LAYOUT_SNAP : 0)
+			   | (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 ?
+			      RAIDKM_LAYOUT_LOST : 0)
+			   | (s->raidkm_lost == 2 || s->raidkm_lost == 3 ?
+			      RAIDKM_LAYOUT_STASH : 0)
+			   | (s->raidkm_lost == 3 ? RAIDKM_LAYOUT_STASH_META : 0);
+		if ((s->raidkm_lost == 2 || s->raidkm_lost == 3) &&
+		    (s->layout & RAIDKM_LAYOUT_CSUM)) {
+			pr_err("--lost-list=stash is not supported with --checksum yet\n");
+			return 1;
+		}
+		/* one record of a full-stripe write must fit a 4 KiB ring
+		 * header (km/raid_km_stash.h): 48 + 24 + 24 per member */
+		if ((s->raidkm_lost == 2 || s->raidkm_lost == 3) &&
+		    s->raiddisks > 167) {
+			pr_err("--lost-list=stash supports at most 167 members\n");
+			return 1;
+		}
+		if (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 &&
+		    (s->raidkm_declustered == 1 || s->raidkm_snap_pct > 0)) {
+			pr_err("--lost-list is not supported with a declustered layout or --snapshots yet\n");
+			return 1;
+		}
+		/* the kernel refuses the pair at start, after every member is
+		 * written: refuse it here */
+		if (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 &&
+		    (s->journaldisks ||
+		     s->consistency_policy == CONSISTENCY_POLICY_PPL ||
+		     s->consistency_policy == CONSISTENCY_POLICY_JOURNAL)) {
+			pr_err("--lost-list is not supported with a write journal or PPL\n");
+			return 1;
+		}
 		/* a raidkm module older than this mdadm refuses the row map
 		 * with native checksums only at RUN_ARRAY, after every member
 		 * has been written: load it now (RUN_ARRAY would) and refuse

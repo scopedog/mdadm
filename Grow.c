@@ -3815,10 +3815,15 @@ int Grow_reshape(char *devname, int fd,
 		 * shrink) would build a layout without these bits -- an array
 		 * with snapshots would then show its physical rows as the
 		 * origin (redirected rows, the snapshots: gone).  Refused. */
-		if (array.layout & (RAIDKM_LAYOUT_ROWMAP | RAIDKM_LAYOUT_SNAP)) {
+		if (array.layout & (RAIDKM_LAYOUT_ROWMAP | RAIDKM_LAYOUT_SNAP |
+				    RAIDKM_LAYOUT_LOST)) {
+			/* lost list: its entries are member positions of this
+			 * geometry, and a recreate would drop it (and serve
+			 * the blocks it lists) */
 			pr_err("%s: reshaping a raidkm array with %s is not supported\n",
 			       devname, (array.layout & RAIDKM_LAYOUT_SNAP) ?
-			       "snapshots" : "a row map");
+			       "snapshots" : (array.layout & RAIDKM_LAYOUT_ROWMAP) ?
+			       "a row map" : "a lost list");
 			return 1;
 		}
 		/* remove-parity first: it carries its own clear declustered

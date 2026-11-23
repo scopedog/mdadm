@@ -126,6 +126,7 @@ int main(int argc, char *argv[])
 		.raidkm_rotating = UnSet,
 		.raidkm_csum	= UnSet,
 		.raidkm_rowmap	= UnSet,
+		.raidkm_lost	= UnSet,
 		.raidkm_snap_pct = 0,		/* off */
 		.raidkm_declustered = UnSet,
 		.dcl_group_width = UnSet,
@@ -760,6 +761,20 @@ int main(int argc, char *argv[])
 
 		case O(CREATE,RowMap): /* raidkm: --row-map */
 			s.raidkm_rowmap = 1;
+			continue;
+
+		case O(CREATE,LostList): /* raidkm: --lost-list[=stash] */
+			if (!optarg || !strcmp(optarg, "list"))
+				s.raidkm_lost = 1;
+			else if (!strcmp(optarg, "stash"))
+				s.raidkm_lost = 2;
+			else if (!strcmp(optarg, "stash-meta"))
+				s.raidkm_lost = 3;
+			else {
+				pr_err("--lost-list takes no value, =stash or =stash-meta, not %s\n",
+				       optarg);
+				exit(2);
+			}
 			continue;
 
 		case O(CREATE,Snapshots): /* raidkm: --snapshots=<reserve %> */
@@ -1536,6 +1551,7 @@ int main(int argc, char *argv[])
 				s.chunk || array_size > 0 ||
 				s.parity_count != UnSet || s.raidkm_rotating != UnSet ||
 				s.raidkm_csum != UnSet || s.raidkm_rowmap != UnSet ||
+				s.raidkm_lost != UnSet ||
 				s.raidkm_declustered != UnSet ||
 				s.dcl_group_width != UnSet || s.dcl_spare_cols != UnSet ||
 				s.dcl_nbase != UnSet || s.dcl_seed ||

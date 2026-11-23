@@ -573,8 +573,13 @@ int enough(int level, int raid_disks, int layout, int clean, char *avail)
 		/* layout low byte carries m; tolerate up to m missing when clean */
 		if (clean)
 			return avail_disks >= raid_disks - RAIDKM_LAYOUT_M(layout);
-		else
-			return avail_disks >= raid_disks;
+		/* with the lost list a dirty start checks every row against a
+		 * parity it still has, so it needs one more than m missing
+		 * would leave (km raid5_run) */
+		if (layout & RAIDKM_LAYOUT_LOST)
+			return avail_disks >= raid_disks -
+				RAIDKM_LAYOUT_M(layout) + 1;
+		return avail_disks >= raid_disks;
 	default:
 		return 0;
 	}

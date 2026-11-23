@@ -978,9 +978,18 @@ int Manage_add(int fd, int tfd, struct mddev_dev *dv,
 	if (dv->disposition == 'j') {
 		struct mdinfo *mdp;
 
-		mdp = sysfs_read(fd, NULL, GET_ARRAY_STATE);
+		mdp = sysfs_read(fd, NULL, GET_ARRAY_STATE | GET_LEVEL | GET_LAYOUT);
 		if (!mdp) {
 			pr_err("%s unable to read array state.\n", devname);
+			return -1;
+		}
+		/* raidkm --lost-list: the kernel would not start the array
+		 * again with a journal */
+		if (mdp->array.level == LEVEL_RAIDKM &&
+		    (mdp->array.layout & RAIDKM_LAYOUT_LOST)) {
+			sysfs_free(mdp);
+			pr_err("%s has a lost list (--lost-list): a write journal is not supported with it.\n",
+			       devname);
 			return -1;
 		}
 
