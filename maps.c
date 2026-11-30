@@ -173,6 +173,7 @@ mapping_t sysfs_array_states[] = {
  */
 mapping_t update_options[] = {
 	{ "name", UOPT_NAME },
+	{ "intent-log", UOPT_INTENT_LOG },
 	{ "ppl", UOPT_PPL },
 	{ "no-ppl", UOPT_NO_PPL },
 	{ "bitmap", UOPT_BITMAP },

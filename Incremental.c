@@ -552,6 +552,8 @@ int Incremental(struct mddev_dev *devlist, struct context *c,
 			if (d->disk.state & (1<<MD_DISK_REMOVED))
 				remove_disk(mdfd, st, sra, d);
 
+		raidkm_il_for_start(&info, match ? match->intent_log : NULL,
+				    chosen_name);
 		if ((sra == NULL || active_disks >= info.array.working_disks) &&
 		    trustworthy != FOREIGN)
 			rv = ioctl(mdfd, RUN_ARRAY, NULL);
@@ -1392,6 +1394,22 @@ restart:
 		 */
 		sra = sysfs_read(mdfd, NULL, 0);
 		if (sra) {
+			struct mddev_ident *il_id = mddev;
+
+			/* the ARRAY line by UUID when the name does not match
+			 * (raidkm is metadata 1.x: no uuid swap) */
+			for (il_id = mddev ? mddev : devs; !mddev && il_id;
+			     il_id = il_id->next)
+				if (il_id->uuid_set &&
+				    same_uuid(il_id->uuid, me->uuid, 0))
+					break;
+			/* raidkm intent log: an inactive array shows no level
+			 * or layout here, so the ARRAY line decides: its log
+			 * devices go to the kernel (the map entry keeps the
+			 * superblock's uuid bytes) */
+			if (il_id && il_id->intent_log)
+				raidkm_il_pass((unsigned char *)me->uuid,
+					       il_id->intent_log);
 			if (sysfs_set_str(sra, NULL,
 					  "array_state", "read-auto") == 0) {
 				if (c->verbose >= 0)

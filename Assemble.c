@@ -1158,6 +1158,36 @@ static int start_array(int mdfd,
 		 * it read-only and let the grow code make it writable.
 		 */
 		int rv;
+		char *il_devs = c->intent_log ? c->intent_log :
+				(ident ? ident->intent_log : NULL);
+
+		/* raidkm intent log: the devices go to the kernel before the
+		 * array starts (--update=intent-log gave them headers above) */
+		if (c->update == UOPT_INTENT_LOG) {
+			/* the superblocks have the bit now (update_super1) */
+			if (!il_devs) {
+				pr_err("--update=intent-log needs --intent-log=<devices>\n");
+				return 1;
+			}
+			if (raidkm_il_init_devs(il_devs,
+						(unsigned char *)content->uuid,
+						c->force, c->verbose))
+				return 1;
+		}
+		if (content->array.level == LEVEL_RAIDKM &&
+		    !(content->array.layout & RAIDKM_LAYOUT_DCL) &&
+		    ((content->array.layout & RAIDKM_LAYOUT_INTENT) ||
+		     c->update == UOPT_INTENT_LOG)) {
+			if (il_devs && raidkm_il_pass((unsigned char *)content->uuid,
+						      il_devs))
+				return 1;
+			if (!il_devs)
+				raidkm_il_for_start(content, NULL, mddev);
+		} else if (c->intent_log) {
+			pr_err("%s has no intent log: add one with --update=intent-log --intent-log=<devices>\n",
+			       mddev);
+			return 1;
+		}
 
 		if (content->reshape_active &&
 		    !(content->reshape_active & RESHAPE_NO_BACKUP) &&

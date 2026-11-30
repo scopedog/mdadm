@@ -576,6 +576,15 @@ int enough(int level, int raid_disks, int layout, int clean, char *avail)
 		/* with the lost list a dirty start checks every row against a
 		 * parity it still has, so it needs one more than m missing
 		 * would leave (km raid5_run) */
+		/* write records: every torn stripe is known, none needs a
+		 * spare parity to be found; the intent log: every stripe that
+		 * may be torn is in it (the kernel refuses the start when the
+		 * log is not current) */
+		if ((layout & RAIDKM_LAYOUT_LOST) &&
+		    (layout & (RAIDKM_LAYOUT_STASH_REC | RAIDKM_LAYOUT_INTENT)) &&
+		    !(layout & RAIDKM_LAYOUT_DCL))
+			return avail_disks >= raid_disks -
+				RAIDKM_LAYOUT_M(layout);
 		if (layout & RAIDKM_LAYOUT_LOST)
 			return avail_disks >= raid_disks -
 				RAIDKM_LAYOUT_M(layout) + 1;
@@ -2564,4 +2573,197 @@ bool is_file(const char *path)
 		return false;
 
 	return true;
+}
+
+/* modprobe raidkm, without a shell (mdadm --create also runs from an
+ * initramfs): its output goes nowhere, its failure is the caller's to
+ * notice (the module is still not there) */
+void rk_modprobe(void)
+{
+	pid_t pid = fork();
+	int fd;
+
+	if (pid == 0) {
+		fd = open("/dev/null", O_RDWR);
+		if (fd >= 0) {
+			dup2(fd, STDOUT_FILENO);
+			dup2(fd, STDERR_FILENO);
+		}
+		execlp("modprobe", "modprobe", "raidkm", (char *)NULL);
+		_exit(127);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+}
+
+/*
+ * raidkm intent log devices (km/raid_km-intent.c, struct rk_il_sb): a
+ * header in the first 4 KiB says whose log a device is.  Written at
+ * --create / --update=intent-log, with a fresh nonce: the kernel takes
+ * units only of that nonce, so an older log on the device is ignored.
+ */
+#define RK_IL_SBMAGIC	0x53494b52	/* "RKIS" */
+#define RK_IL_MAXDEV	4
+#define RK_IL_MIN_BYTES	(16ULL << 20)
+
+struct rk_il_sb {
+	__u32	magic;
+	__u32	version;
+	__u8	uuid[16];
+	__u32	nonce;
+	__u32	idx;
+	__u32	ndev;
+	__u32	pad;
+	__u64	nsect;
+	__u32	pad2;
+	__u32	crc;
+};
+
+__u32 crc32c_le(__u32 crc, unsigned char const *p, size_t len);
+
+int raidkm_il_init_devs(const char *devs, const unsigned char uuid[16],
+			int force, int verbose)
+{
+	char *list = xstrdup(devs), *p = list, *tok;
+	char *names[RK_IL_MAXDEV];
+	int fds[RK_IL_MAXDEV], n = 0, i, rv = 1, ufd;
+	unsigned long long minsize = ~0ULL;
+	__u32 nonce = 0;
+	void *buf = NULL;
+
+	while ((tok = strsep(&p, ",")) != NULL) {
+		if (!*tok)
+			continue;
+		if (n == RK_IL_MAXDEV) {
+			pr_err("--intent-log takes at most %d devices\n", RK_IL_MAXDEV);
+			goto out;
+		}
+		names[n++] = tok;
+	}
+	if (!n) {
+		pr_err("--intent-log needs at least one device\n");
+		goto out;
+	}
+	ufd = open("/dev/urandom", O_RDONLY);
+	while (ufd >= 0 && !nonce)
+		if (read(ufd, &nonce, sizeof(nonce)) != sizeof(nonce))
+			break;
+	if (ufd >= 0)
+		close(ufd);
+	if (!nonce)
+		nonce = (__u32)time(NULL) | 1;
+	if (posix_memalign(&buf, 4096, 4096)) {
+		buf = NULL;
+		goto out;
+	}
+	for (i = 0; i < n; i++)
+		fds[i] = -1;
+	for (i = 0; i < n; i++) {
+		unsigned long long size = 0;
+		struct rk_il_sb *sb = buf;
+
+		fds[i] = open(names[i], O_RDWR | O_EXCL | O_DIRECT);
+		if (fds[i] < 0) {
+			pr_err("cannot open intent log device %s: %s\n",
+			       names[i], strerror(errno));
+			goto close;
+		}
+		if (!get_dev_size(fds[i], names[i], &size))
+			goto close;
+		if (size < RK_IL_MIN_BYTES) {
+			pr_err("intent log device %s is too small (%llu MiB, at least %llu; 64 MiB or more is advised)\n",
+			       names[i], size >> 20, RK_IL_MIN_BYTES >> 20);
+			goto close;
+		}
+		if (pread(fds[i], buf, 4096, 0) == 4096 &&
+		    __le32_to_cpu(sb->magic) == RK_IL_SBMAGIC && !force) {
+			if (memcmp(sb->uuid, uuid, 16))
+				pr_err("%s holds the intent log of another array; use --force to take it\n",
+				       names[i]);
+			else
+				pr_err("%s already holds this array's intent log: a new log discards its record of the last writes (a dirty start with all parity missing would then be refused); do it with the array clean, using --force\n",
+				       names[i]);
+			goto close;
+		}
+		if (size < minsize)
+			minsize = size;
+	}
+	for (i = 0; i < n; i++) {
+		struct rk_il_sb *sb = buf;
+
+		memset(buf, 0, 4096);
+		sb->magic = __cpu_to_le32(RK_IL_SBMAGIC);
+		sb->version = __cpu_to_le32(1);
+		memcpy(sb->uuid, uuid, 16);
+		sb->nonce = __cpu_to_le32(nonce);
+		sb->idx = __cpu_to_le32(i);
+		sb->ndev = __cpu_to_le32(n);
+		/* the log's size: the smallest device, the same ring on each */
+		sb->nsect = __cpu_to_le64(minsize >> 9);
+		sb->crc = __cpu_to_le32(crc32c_le(0, (unsigned char *)sb,
+						  sizeof(*sb)));
+		if (pwrite(fds[i], buf, 4096, 0) != 4096 || fsync(fds[i])) {
+			pr_err("cannot write the intent log header on %s: %s\n",
+			       names[i], strerror(errno));
+			goto close;
+		}
+		if (verbose > 0)
+			pr_err("%s: intent log device %d of %d\n", names[i], i, n);
+	}
+	rv = 0;
+close:
+	for (i = 0; i < n; i++)
+		if (fds[i] >= 0)
+			close(fds[i]);
+out:
+	free(buf);
+	free(list);
+	return rv;
+}
+
+/* the kernel takes an array's log devices from the raidkm module
+ * parameter intent_log, by array UUID, at array start */
+int raidkm_il_pass(const unsigned char uuid[16], const char *devs)
+{
+	const char *path = "/sys/module/raidkm/parameters/intent_log";
+	char line[512];
+	int fd, len, i, n = 0;
+
+	if (access("/sys/module/raidkm", F_OK) != 0)
+		rk_modprobe();
+	for (i = 0; i < 16; i++)
+		n += snprintf(line + n, sizeof(line) - n, "%02x", uuid[i]);
+	len = snprintf(line + n, sizeof(line) - n, "=%s", devs ? devs : "") + n;
+	if (len >= (int)sizeof(line))
+		return -1;
+	fd = open(path, O_WRONLY);
+	if (fd < 0) {
+		pr_err("cannot give the intent log devices to raidkm (%s): %s\n",
+		       path, strerror(errno));
+		return -1;
+	}
+	if (write(fd, line, len) != len) {
+		pr_err("raidkm refused the intent log devices %s: %s\n",
+		       devs, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+/* an array with the raidkm intent log is about to start: its devices go to
+ * the kernel, or -- none given -- the kernel forgets any from an earlier
+ * start (it then runs without the log and says so) */
+void raidkm_il_for_start(struct mdinfo *info, const char *devs, const char *name)
+{
+	/* bit 17 is part of a declustered layout's g field */
+	if (info->array.level != LEVEL_RAIDKM ||
+	    !(info->array.layout & RAIDKM_LAYOUT_INTENT) ||
+	    (info->array.layout & RAIDKM_LAYOUT_DCL))
+		return;
+	if (!devs)
+		pr_err("%s has an intent log but no devices were given (--intent-log or intent-log= in mdadm.conf): it starts without it, and until the log is current again a dirty start with all parity missing is refused\n",
+		       name ?: "array");
+	raidkm_il_pass((unsigned char *)info->uuid, devs ? devs : "");
 }

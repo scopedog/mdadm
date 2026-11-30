@@ -133,6 +133,7 @@ struct option long_options[] = {
 	{"checksum", 2, 0, Integrity},       /* raidkm: native per-block checksum; bare = crc32c */
 	{"integrity", 1, 0, Integrity},      /* raidkm: alias of --checksum (per-block CRC-32C) */
 	{"row-map", 0, 0, RowMap},           /* raidkm: row state map (skip unused rows) */
+	{"intent-log", 1, 0, IntentLog},     /* raidkm: log every write's stripes on these devices (comma list): a dirty start may then miss m members */
 	{"lost-list", 2, 0, LostList},       /* raidkm: dirty + degraded start lists what it cannot rebuild; =stash / =stash-meta: and repairs partial (metadata) writes from a stash */
 	{"snapshots", 1, 0, Snapshots},      /* raidkm: native snapshots, reserve % */
 	/* exact, so getopt does not take it as an abbreviation of --snapshots;

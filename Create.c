@@ -493,26 +493,6 @@ out:
 	return ret;
 }
 
-/* modprobe raidkm, without a shell (mdadm --create also runs from an
- * initramfs): its output goes nowhere, its failure is the caller's to
- * notice (the module is still not there) */
-static void rk_modprobe(void)
-{
-	pid_t pid = fork();
-	int fd;
-
-	if (pid == 0) {
-		fd = open("/dev/null", O_RDWR);
-		if (fd >= 0) {
-			dup2(fd, STDOUT_FILENO);
-			dup2(fd, STDERR_FILENO);
-		}
-		execlp("modprobe", "modprobe", "raidkm", (char *)NULL);
-		_exit(127);
-	}
-	if (pid > 0)
-		waitpid(pid, NULL, 0);
-}
 
 int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 	   struct mddev_dev *devlist, struct shape *s, struct context *c)
@@ -591,6 +571,10 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 		pr_err("--snapshots is for --level=raidkm only\n");
 		return 1;
 	}
+	if (c->intent_log && s->level != LEVEL_RAIDKM) {
+		pr_err("--intent-log is for raidkm arrays only\n");
+		return 1;
+	}
 	if (s->level == LEVEL_RAIDKM) {
 		/* Compose the packed layout the kernel/superblock expect from the
 		 * separately-specified count and placement.  Defaults: m=2 parity
@@ -665,33 +649,49 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 		/* snapshots take their free rows from the row map */
 		if (s->raidkm_snap_pct > 0)
 			s->raidkm_rowmap = 1;
+		/* --lost-list: 1 list, 2 stash, 3 stash-meta, 4/5 the same with
+		 * write records (UnSet = off) */
+		int rkl = s->raidkm_lost == UnSet ? 0 : s->raidkm_lost;
+
 		s->layout |= (s->raidkm_rowmap == 1 ? RAIDKM_LAYOUT_ROWMAP : 0)
 			   | (s->raidkm_snap_pct > 0 ? RAIDKM_LAYOUT_SNAP : 0)
-			   | (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 ?
-			      RAIDKM_LAYOUT_LOST : 0)
-			   | (s->raidkm_lost == 2 || s->raidkm_lost == 3 ?
-			      RAIDKM_LAYOUT_STASH : 0)
-			   | (s->raidkm_lost == 3 ? RAIDKM_LAYOUT_STASH_META : 0);
-		if ((s->raidkm_lost == 2 || s->raidkm_lost == 3) &&
+			   | (rkl >= 1 ? RAIDKM_LAYOUT_LOST : 0)
+			   | (rkl >= 2 ? RAIDKM_LAYOUT_STASH : 0)
+			   | (rkl == 3 || rkl == 5 ?
+			      RAIDKM_LAYOUT_STASH_META : 0)
+			   | (rkl >= 4 ? RAIDKM_LAYOUT_STASH_REC : 0);
+		if (rkl >= 4 && (s->layout & RAIDKM_LAYOUT_DCL)) {
+			pr_err("--lost-list=...+rec is not supported with declustered parity\n");
+			return 1;
+		}
+		if (c->intent_log) {
+			if (!(s->layout & RAIDKM_LAYOUT_LOST) ||
+			    s->raidkm_declustered == 1) {
+				pr_err("--intent-log needs --lost-list, and is not supported with a declustered layout\n");
+				return 1;
+			}
+			s->layout |= RAIDKM_LAYOUT_INTENT;
+		}
+		if (rkl >= 2 &&
 		    (s->layout & RAIDKM_LAYOUT_CSUM)) {
 			pr_err("--lost-list=stash is not supported with --checksum yet\n");
 			return 1;
 		}
 		/* one record of a full-stripe write must fit a 4 KiB ring
 		 * header (km/raid_km_stash.h): 48 + 24 + 24 per member */
-		if ((s->raidkm_lost == 2 || s->raidkm_lost == 3) &&
+		if (rkl >= 2 &&
 		    s->raiddisks > 167) {
 			pr_err("--lost-list=stash supports at most 167 members\n");
 			return 1;
 		}
-		if (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 &&
+		if (rkl >= 1 &&
 		    (s->raidkm_declustered == 1 || s->raidkm_snap_pct > 0)) {
 			pr_err("--lost-list is not supported with a declustered layout or --snapshots yet\n");
 			return 1;
 		}
 		/* the kernel refuses the pair at start, after every member is
 		 * written: refuse it here */
-		if (s->raidkm_lost >= 1 && s->raidkm_lost <= 3 &&
+		if (rkl >= 1 &&
 		    (s->journaldisks ||
 		     s->consistency_policy == CONSISTENCY_POLICY_PPL ||
 		     s->consistency_policy == CONSISTENCY_POLICY_JOURNAL)) {
@@ -1419,6 +1419,22 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 		goto abort_locked;
 
 	map_unlock(&map);
+
+	/* raidkm intent log: the devices' headers, then the devices to the
+	 * kernel, before the array starts */
+	if (c->intent_log) {
+		/* super1 keeps the set_uuid bytes in info.uuid as they are */
+		unsigned char *uuid = (unsigned char *)info.uuid;
+
+		if (raidkm_il_init_devs(c->intent_log, uuid, c->force,
+					c->verbose) ||
+		    raidkm_il_pass(uuid, c->intent_log)) {
+			pr_err("cannot set up the intent log on %s\n",
+			       c->intent_log);
+			ioctl(mdfd, STOP_ARRAY, NULL);
+			goto abort;
+		}
+	}
 
 	if (is_container(s->level)) {
 		/* No need to start.  But we should signal udev to

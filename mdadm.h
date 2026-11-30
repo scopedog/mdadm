@@ -526,6 +526,7 @@ enum special_options {
 	Integrity,	/* raidkm: native per-block checksum (--checksum / --integrity) */
 	RowMap,		/* raidkm: row state map (--row-map) */
 	LostList,	/* raidkm: lost list (--lost-list) */
+	IntentLog,	/* raidkm: intent log devices (--intent-log) */
 	Snapshots,	/* raidkm: native snapshots (--snapshots=<reserve %>) */
 	SnapshotCmd,	/* raidkm: "--snapshot" not as the first argument */
 	GroupWidth,	/* raidkm declustered: group width g = k + m */
@@ -587,6 +588,7 @@ enum update_opt {
 	UOPT_LAYOUT_ALTERNATE,
 	UOPT_LAYOUT_UNSPECIFIED,
 	UOPT_BYTEORDER,
+	UOPT_INTENT_LOG,	/* raidkm: --update=intent-log */
 	UOPT_HELP,
 	UOPT_USER_ONLY,
 	/*
@@ -668,6 +670,7 @@ struct mddev_ident {
 				 * this to be the 'devname' or UUID
 				 * of some other entry.
 				 */
+	char	*intent_log;	/* raidkm: intent-log= on the ARRAY line */
 	char	*member;	/* subarray within a container */
 
 	struct mddev_ident *next;
@@ -678,6 +681,7 @@ struct mddev_ident {
 };
 
 struct context {
+	char	*intent_log;	/* raidkm: --intent-log=<dev>,<dev>,... */
 	int	readonly;
 	int	runstop;
 	int	verbose;
@@ -720,7 +724,8 @@ struct shape {
 	int	raidkm_rowmap;		/* UnSet/0 = off; 1 = row state map (--row-map) */
 	int	raidkm_lost;		/* UnSet/0 = off; 1 = lost list (--lost-list);
 					 * 2 = with the stash (--lost-list=stash);
-					 * 3 = stash for metadata writes (=stash-meta) */
+					 * 3 = stash for metadata writes (=stash-meta);
+					 * 4, 5 = 2, 3 with write records (=...+rec) */
 	int	raidkm_snap_pct;	/* 0 = off; 1..90 = snapshots, reserve % */
 	int	raidkm_declustered;	/* UnSet/0 = off; 1 = --layout=declustered */
 	int	dcl_group_width;	/* g = k + m; required when declustered */
@@ -2068,6 +2073,16 @@ static inline int xasprintf(char **strp, const char *fmt, ...) {
  * RAIDKM_STASH_MAP_SECTORS per member after the rings (two copies of a bit
  * per row; km/raid_km_stash.h rk_smap_*).  Zeroed at create: no bit set. */
 #define	RAIDKM_LAYOUT_STASH_META	(0x8000)
+/* --lost-list=stash+rec / stash-meta+rec (bit 16, needs the stash, never
+ * with declustered parity -- whose fields share bits 16-30): every write
+ * leaves a stash record, data or not, so a dirty start may miss m members
+ * (km/raid_km_stash.h write records).  Same reserve. */
+#define	RAIDKM_LAYOUT_STASH_REC	(0x10000)
+/* Intent log (bit 17, --intent-log, needs the lost list, never declustered):
+ * every write's stripes are logged on 1-4 small devices (a header from
+ * raidkm_il_init_devs, then the log), so a dirty start may miss m members.
+ * The devices are given to the kernel at each start (raidkm_il_pass). */
+#define	RAIDKM_LAYOUT_INTENT	(0x00020000)
 #define	RAIDKM_STASH_SECTORS	(65536)
 #define	RAIDKM_STASH_MAP_SECTORS	(16384)
 /* the lost list reserve, the stash rings and the row map included */
@@ -2275,3 +2290,11 @@ static inline bool str_is_none(char *str)
 		return true;
 	return false;
 }
+
+/* raidkm intent log (util.c) */
+extern void rk_modprobe(void);
+extern int raidkm_il_init_devs(const char *devs, const unsigned char uuid[16],
+			       int force, int verbose);
+extern int raidkm_il_pass(const unsigned char uuid[16], const char *devs);
+extern void raidkm_il_for_start(struct mdinfo *info, const char *devs,
+				const char *name);

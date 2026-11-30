@@ -177,6 +177,7 @@ inline void ident_init(struct mddev_ident *ident)
 	ident->devname = NULL;
 	ident->level = UnSet;
 	ident->member = NULL;
+	ident->intent_log = NULL;
 	ident->name[0] = 0;
 	ident->next = NULL;
 	ident->raid_disks = UnSet;
@@ -596,6 +597,9 @@ void arrayline(char *line)
 		} else if (strncasecmp(w, "member=", 7) == 0) {
 			/* subarray within a container */
 			mis.member = xstrdup(w + 7);
+		} else if (strncasecmp(w, "intent-log=", 11) == 0) {
+			/* raidkm: the intent log devices (--intent-log) */
+			mis.intent_log = xstrdup(w + 11);
 		} else if (strncasecmp(w, "container=", 10) == 0) {
 			/* The container holding this subarray.
 			 * Either a device name or a uuid */

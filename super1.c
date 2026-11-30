@@ -576,6 +576,8 @@ static void examine_super1(struct supertype *st, char *homehost)
 			printf("        Row Map : on (unused rows are skipped)\n");
 		if (rkl & RAIDKM_LAYOUT_SNAP)
 			printf("      Snapshots : on (md/rk_snap; reserve rows past the array size)\n");
+		if ((rkl & RAIDKM_LAYOUT_INTENT) && !(rkl & RAIDKM_LAYOUT_DCL))
+			printf("     Intent Log : on (devices given at assembly: --intent-log or intent-log= in mdadm.conf)\n");
 		if (rkl & RAIDKM_LAYOUT_LOST) {
 			struct rk_tail t;
 
@@ -583,10 +585,13 @@ static void examine_super1(struct supertype *st, char *homehost)
 			printf("      Lost List : on (md/rk_lost; at %llu sectors past the data start)\n",
 			       t.lost);
 			if (rkl & RAIDKM_LAYOUT_STASH)
-				printf("     Lost Stash : on, %s (md/rk_stash; %d KiB ring per member after the list%s)\n",
+				printf("     Lost Stash : on, %s%s (md/rk_stash; %d KiB ring per member after the list%s)\n",
 				       rkl & RAIDKM_LAYOUT_STASH_META ?
 				       "metadata writes + metadata rows" :
 				       "every partial-stripe write",
+				       (rkl & RAIDKM_LAYOUT_STASH_REC) &&
+				       !(rkl & RAIDKM_LAYOUT_DCL) ?
+				       ", a record for every write" : "",
 				       RAIDKM_STASH_SECTORS / 2,
 				       rkl & RAIDKM_LAYOUT_STASH_META ?
 				       ", then the metadata-row map" : "");
@@ -1666,6 +1671,20 @@ static int update_super1(struct supertype *st, struct mdinfo *info,
 		break;
 	case UOPT_SPEC_NOFAILFAST:
 		sb->devflags &= ~FailFast1;
+		break;
+	case UOPT_INTENT_LOG:
+		/* raidkm: the array has an intent log from now on (its devices
+		 * get their headers from the caller, Assemble) */
+		if (__le32_to_cpu(sb->level) != LEVEL_RAIDKM ||
+		    !(__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_LOST) ||
+		    (__le32_to_cpu(sb->layout) & RAIDKM_LAYOUT_DCL)) {
+			pr_err("%s: --update=intent-log needs a raidkm array with --lost-list (not declustered)\n",
+			       devname ?: "");
+			rv = -1;
+		} else {
+			sb->layout = __cpu_to_le32(__le32_to_cpu(sb->layout) |
+						   RAIDKM_LAYOUT_INTENT);
+		}
 		break;
 	case UOPT_LAYOUT_ORIGINAL:
 	case UOPT_LAYOUT_ALTERNATE:

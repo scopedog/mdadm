@@ -763,6 +763,16 @@ int main(int argc, char *argv[])
 			s.raidkm_rowmap = 1;
 			continue;
 
+		case O(CREATE,IntentLog):	/* raidkm: --intent-log=<devs> */
+		case O(ASSEMBLE,IntentLog):
+		case O(BUILD,IntentLog):
+			if (!optarg || !*optarg) {
+				pr_err("--intent-log needs a comma list of devices\n");
+				exit(2);
+			}
+			c.intent_log = optarg;
+			continue;
+
 		case O(CREATE,LostList): /* raidkm: --lost-list[=stash] */
 			if (!optarg || !strcmp(optarg, "list"))
 				s.raidkm_lost = 1;
@@ -770,8 +780,12 @@ int main(int argc, char *argv[])
 				s.raidkm_lost = 2;
 			else if (!strcmp(optarg, "stash-meta"))
 				s.raidkm_lost = 3;
+			else if (!strcmp(optarg, "stash+rec"))
+				s.raidkm_lost = 4;
+			else if (!strcmp(optarg, "stash-meta+rec"))
+				s.raidkm_lost = 5;
 			else {
-				pr_err("--lost-list takes no value, =stash or =stash-meta, not %s\n",
+				pr_err("--lost-list takes no value, =stash, =stash-meta, =stash+rec or =stash-meta+rec, not %s\n",
 				       optarg);
 				exit(2);
 			}
