@@ -573,9 +573,9 @@ int enough(int level, int raid_disks, int layout, int clean, char *avail)
 		/* layout low byte carries m; tolerate up to m missing when clean */
 		if (clean)
 			return avail_disks >= raid_disks - RAIDKM_LAYOUT_M(layout);
-		/* with the lost list a dirty start checks every row against a
-		 * parity it still has, so it needs one more than m missing
-		 * would leave (km raid5_run) */
+		/* with the lost list a dirty start checks every row, which
+		 * needs as many parities left over as members missing: at
+		 * most half of m (km raid5_run) */
 		/* write records: every torn stripe is known, none needs a
 		 * spare parity to be found; the intent log: every stripe that
 		 * may be torn is in it (the kernel refuses the start when the
@@ -587,7 +587,7 @@ int enough(int level, int raid_disks, int layout, int clean, char *avail)
 				RAIDKM_LAYOUT_M(layout);
 		if (layout & RAIDKM_LAYOUT_LOST)
 			return avail_disks >= raid_disks -
-				RAIDKM_LAYOUT_M(layout) + 1;
+				RAIDKM_LAYOUT_M(layout) / 2;
 		return avail_disks >= raid_disks;
 	default:
 		return 0;
@@ -2603,7 +2603,7 @@ void rk_modprobe(void)
  * units only of that nonce, so an older log on the device is ignored.
  */
 #define RK_IL_SBMAGIC	0x53494b52	/* "RKIS" */
-#define RK_IL_MAXDEV	4
+#define RK_IL_MAXDEV	17	/* the kernel's: RAIDKM_MAX_M + 1 */
 #define RK_IL_MIN_BYTES	(16ULL << 20)
 
 struct rk_il_sb {
@@ -2681,7 +2681,7 @@ int raidkm_il_init_devs(const char *devs, const unsigned char uuid[16],
 				pr_err("%s holds the intent log of another array; use --force to take it\n",
 				       names[i]);
 			else
-				pr_err("%s already holds this array's intent log: a new log discards its record of the last writes (a dirty start with all parity missing would then be refused); do it with the array clean, using --force\n",
+				pr_err("%s already holds this array's intent log: a new log discards its record of the last writes (a dirty start with more than half of m missing would then be refused); do it with the array clean, using --force\n",
 				       names[i]);
 			goto close;
 		}
@@ -2726,30 +2726,35 @@ out:
 int raidkm_il_pass(const unsigned char uuid[16], const char *devs)
 {
 	const char *path = "/sys/module/raidkm/parameters/intent_log";
-	char line[512];
-	int fd, len, i, n = 0;
+	char hex[33], *line;
+	int fd, len, i, rv = -1;
 
 	if (access("/sys/module/raidkm", F_OK) != 0)
 		rk_modprobe();
 	for (i = 0; i < 16; i++)
-		n += snprintf(line + n, sizeof(line) - n, "%02x", uuid[i]);
-	len = snprintf(line + n, sizeof(line) - n, "=%s", devs ? devs : "") + n;
-	if (len >= (int)sizeof(line))
-		return -1;
+		sprintf(hex + i * 2, "%02x", uuid[i]);
+	xasprintf(&line, "%s=%s", hex, devs ? devs : "");
+	len = strlen(line);
+	if (len >= 4095) {
+		/* sysfs cuts a write at one page */
+		pr_err("the intent log device list is too long (%d characters); use shorter names\n", len);
+		goto out;
+	}
 	fd = open(path, O_WRONLY);
 	if (fd < 0) {
 		pr_err("cannot give the intent log devices to raidkm (%s): %s\n",
 		       path, strerror(errno));
-		return -1;
+		goto out;
 	}
-	if (write(fd, line, len) != len) {
+	if (write(fd, line, len) != len)
 		pr_err("raidkm refused the intent log devices %s: %s\n",
 		       devs, strerror(errno));
-		close(fd);
-		return -1;
-	}
+	else
+		rv = 0;
 	close(fd);
-	return 0;
+out:
+	free(line);
+	return rv;
 }
 
 /* an array with the raidkm intent log is about to start: its devices go to
@@ -2763,7 +2768,7 @@ void raidkm_il_for_start(struct mdinfo *info, const char *devs, const char *name
 	    (info->array.layout & RAIDKM_LAYOUT_DCL))
 		return;
 	if (!devs)
-		pr_err("%s has an intent log but no devices were given (--intent-log or intent-log= in mdadm.conf): it starts without it, and until the log is current again a dirty start with all parity missing is refused\n",
+		pr_err("%s has an intent log but no devices were given (--intent-log or intent-log= in mdadm.conf): it starts without it, and until the log is current again a dirty start with more than half of m missing is refused\n",
 		       name ?: "array");
 	raidkm_il_pass((unsigned char *)info->uuid, devs ? devs : "");
 }

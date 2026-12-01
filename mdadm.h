@@ -2079,7 +2079,7 @@ static inline int xasprintf(char **strp, const char *fmt, ...) {
  * (km/raid_km_stash.h write records).  Same reserve. */
 #define	RAIDKM_LAYOUT_STASH_REC	(0x10000)
 /* Intent log (bit 17, --intent-log, needs the lost list, never declustered):
- * every write's stripes are logged on 1-4 small devices (a header from
+ * every write's stripes are logged on 1-17 small devices (a header from
  * raidkm_il_init_devs, then the log), so a dirty start may miss m members.
  * The devices are given to the kernel at each start (raidkm_il_pass). */
 #define	RAIDKM_LAYOUT_INTENT	(0x00020000)
