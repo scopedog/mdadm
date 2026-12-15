@@ -494,6 +494,75 @@ out:
 }
 
 
+/*
+ * --lost-list with --assume-clean: parity is taken as right without being
+ * computed.  Over all-zero members it is (zero parity is the parity of zero
+ * data); over members that hold data, every row's parity is wrong, and after
+ * a crash with a member missing each row the lost list checks reads as
+ * half-written: the list fills (RK_LOST_MAX blocks) and the missing member
+ * cannot be rebuilt.  Read 64 blocks spread over the middle of each of the
+ * @raiddisks members (spares after them are not in the array: their data
+ * does not count) -- its start and end hold metadata that may be left from
+ * an earlier array; the first member with one that is not zero is returned.
+ * A member that cannot be opened or read is named in a warning and not
+ * counted: the check fails open (it guards against a mistake, and --force
+ * skips it anyway).  Only raid devices are sampled: a journal is refused
+ * with --lost-list before this, and is skipped here all the same.
+ */
+static char *rk_members_hold_data(struct mddev_dev *devlist, int raiddisks)
+{
+	struct mddev_dev *dv;
+	void *buf;
+	int n;
+
+	if (posix_memalign(&buf, 4096, 4096)) {
+		pr_err("warning: no memory to check the members for data\n");
+		return NULL;
+	}
+	for (dv = devlist, n = 0; dv && n < raiddisks; dv = dv->next) {
+		unsigned long long size, span, off;
+		int fd, i, j, bad = 0;
+
+		if (dv->disposition == 'j')
+			continue;
+		n++;
+		if (strcasecmp(dv->devname, "missing") == 0)
+			continue;
+		fd = open(dv->devname, O_RDONLY | O_DIRECT);
+		if (fd < 0) {
+			pr_err("warning: cannot open %s to check it for data: %s\n",
+			       dv->devname, strerror(errno));
+			continue;
+		}
+		if (!get_dev_size(fd, NULL, &size) || size < (64ULL << 20)) {
+			close(fd);
+			continue;
+		}
+		span = size / 16 * 14;
+		for (i = 0; i < 64; i++) {
+			off = (size / 16 + span / 64 * i) & ~4095ULL;
+			if (pread(fd, buf, 4096, off) != 4096) {
+				bad++;
+				continue;
+			}
+			for (j = 0; j < 4096 / 8; j++)
+				if (((unsigned long long *)buf)[j])
+					break;
+			if (j < 4096 / 8) {
+				close(fd);
+				free(buf);
+				return dv->devname;
+			}
+		}
+		if (bad)
+			pr_err("warning: %d of 64 blocks of %s could not be read to check it for data\n",
+			       bad, dv->devname);
+		close(fd);
+	}
+	free(buf);
+	return NULL;
+}
+
 int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 	   struct mddev_dev *devlist, struct shape *s, struct context *c)
 {
@@ -721,6 +790,21 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 			pr_err("%s cannot be used with --assume-clean: the new row map marks every row unused, so a rebuild would skip data already on the members (the row map needs no initial sync anyway)\n",
 			       s->raidkm_snap_pct > 0 ? "--snapshots (it needs the row map)" : "--row-map");
 			return 1;
+		}
+		/* --write-zeroes zeroes the members after this (it sets
+		 * --assume-clean itself): their old data does not count.
+		 * --force: the operator knows the parity is right (a
+		 * re-create over an intact array, to rebuild its superblocks) */
+		if (rkl >= 1 && s->assume_clean && !s->write_zeroes &&
+		    !c->force) {
+			char *held = rk_members_hold_data(devlist,
+							  s->raiddisks);
+
+			if (held) {
+				pr_err("--lost-list cannot be used with --assume-clean over members that hold data (%s): their parity was never computed, so after a crash with a member missing every row checked reads as half-written, the list fills and the member cannot be rebuilt.  Create without --assume-clean, use --write-zeroes, or zero the members first (blkdiscard -z); --force if the parity is known to be right (a re-create over an intact array).\n",
+				       held);
+				return 1;
+			}
 		}
 		if (s->raiddisks > RAIDKM_MAX_DISKS) {
 			pr_err("no more than %d raid-devices supported for raidkm\n",
