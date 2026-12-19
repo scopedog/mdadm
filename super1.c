@@ -339,6 +339,24 @@ struct rk_tail {
 };
 static void rk_tail_sectors(struct mdp_superblock_1 *sb, struct rk_tail *t);
 
+/* the stripe unit a raidkm array keeps across assembly (RAIDKM_SB_UNIT_TAG),
+ * in bytes, or 0 if this superblock keeps none */
+unsigned int raidkm_sb_unit1(struct supertype *st)
+{
+	struct mdp_superblock_1 *sb = st->sb;
+	unsigned int v;
+
+	if (!sb || st->ss != &super1 ||
+	    __le32_to_cpu(sb->level) != LEVEL_RAIDKM ||
+	    (sb->feature_map & __cpu_to_le32(MD_FEATURE_RESHAPE_ACTIVE)))
+		return 0;
+	v = __le32_to_cpu(sb->new_level);
+	if ((v & RAIDKM_SB_UNIT_TAGMASK) != RAIDKM_SB_UNIT_TAG ||
+	    (v & ~RAIDKM_SB_UNIT_TAGMASK) > 19)
+		return 0;
+	return 4096U << (v & ~RAIDKM_SB_UNIT_TAGMASK);
+}
+
 static void examine_super1(struct supertype *st, char *homehost)
 {
 	struct mdp_superblock_1 *sb = st->sb;
@@ -570,6 +588,9 @@ static void examine_super1(struct supertype *st, char *homehost)
 					      RAIDKM_LAYOUT_M(rkl)),
 			       (unsigned int)RAIDKM_LAYOUT_M(rkl),
 			       (unsigned int)RAIDKM_LAYOUT_DCL_S(rkl));
+		if (raidkm_sb_unit1(st) > 4096)
+			printf("    Stripe Unit : %u KiB (md/stripe_size, kept across assembly)\n",
+			       raidkm_sb_unit1(st) / 1024);
 		if (rkl & RAIDKM_LAYOUT_CSUM)
 			printf("       Checksum : crc32c (native per-block)\n");
 		if (rkl & RAIDKM_LAYOUT_ROWMAP)

@@ -590,6 +590,23 @@ int Detail(char *dev, struct context *c)
 						      RAIDKM_LAYOUT_M(array.layout)),
 				       (unsigned int)RAIDKM_LAYOUT_M(array.layout),
 				       (unsigned int)RAIDKM_LAYOUT_DCL_S(array.layout));
+			/* md/stripe_size, and the unit kept across assembly
+			 * when the array has not taken it yet (a dirty
+			 * start's resync first) */
+			if (sra) {
+				unsigned long long ss = 0;
+				unsigned int keep = st ? raidkm_sb_unit1(st) : 0;
+
+				if (sysfs_get_ll(sra, NULL, "stripe_size",
+						 &ss) == 0 &&
+				    (ss != 4096 || keep > 4096)) {
+					printf("       Stripe Unit : %lluK", ss / 1024);
+					if (keep && keep != ss)
+						printf(" (%uK kept, taken when the start is done)",
+						       keep / 1024);
+					printf("\n");
+				}
+			}
 		}
 		switch (array.level) {
 		case 0:

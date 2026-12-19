@@ -2083,6 +2083,15 @@ static inline int xasprintf(char **strp, const char *fmt, ...) {
  * raidkm_il_init_devs, then the log), so a dirty start may miss m members.
  * The devices are given to the kernel at each start (raidkm_il_pass). */
 #define	RAIDKM_LAYOUT_INTENT	(0x00020000)
+/* The stripe unit md/stripe_size last took, kept across assembly in the v1
+ * superblock's new_level (md writes and reads that field only while a
+ * reshape runs, and a raidkm reshape needs 4 KiB): RAIDKM_SB_UNIT_TAG | log2
+ * (unit / 4 KiB).  The kernel writes it and takes it again after each
+ * start; mdadm only shows it (raidkm_sb_unit1).  No part of the array's
+ * identity: the layout word is left alone. */
+#define	RAIDKM_SB_UNIT_TAG	(0x524b5500U)
+#define	RAIDKM_SB_UNIT_TAGMASK	(0xffffff00U)
+extern unsigned int raidkm_sb_unit1(struct supertype *st);
 #define	RAIDKM_STASH_SECTORS	(65536)
 #define	RAIDKM_STASH_MAP_SECTORS	(16384)
 /* the lost list reserve, the stash rings and the row map included */
