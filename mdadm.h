@@ -1703,6 +1703,8 @@ int md_array_valid(int fd);
 int md_array_active(int fd);
 int md_array_is_active(struct mdinfo *info);
 int md_get_array_info(int fd, struct mdu_array_info_s *array);
+/* Create.c: raidkm: the first of @ndisks devices that holds data, or NULL */
+char *rk_members_hold_data(struct mddev_dev *devlist, int ndisks);
 /* super1.c: raidkm --grow --snapshots on a stopped array */
 int raidkm_grow_snapshots(char *mddev, struct mddev_dev *devlist, int pct,
 			  struct context *c);

@@ -15,7 +15,7 @@
  * "name=<n> id=<i> ctime=<s> dev=<d> exc=<rows> [key=value]...", in id
  * order, read from each snapshot disk's /sys/block/mdXs<id>/rk_snap/ (the
  * array's md/rk_snap listing is one page, which a few snapshots with
- * attributes fill).  --tag t stores magic=t-ss (what a snapshot tool
+ * attributes fill).  --tag t stores magic=t-ss (what Lustre's lsnapshot
  * looks for).
  *
  * Exit: 0 ok, 1 no such snapshot, 16 busy (mounted), 17 exists,
@@ -255,7 +255,7 @@ int Snapshot(int argc, char *argv[])
 	}
 	/* every op, --list and --exists too, fails with 22 on an array made
 	 * without --snapshots (md/rk_snap reads "off"): callers such as
-	 * snapshot tools check support this way before they freeze anything */
+	 * lsnapshot check support this way before they freeze anything */
 	if (!snap_enabled()) {
 		pr_err("%s has no native snapshots (not created with --snapshots)\n",
 		       argv[0]);

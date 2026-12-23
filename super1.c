@@ -2685,10 +2685,10 @@ int raidkm_grow_snapshots(char *mddev, struct mddev_dev *devlist, int pct,
 		       mddev);
 		goto out;
 	}
-	/* the kernel refuses snapshots with the lost list, and the lost list
-	 * would not move with the tail: the array could not start again */
+	/* the lost list would not move with the tail: the array could not
+	 * start again */
 	if (layout & RAIDKM_LAYOUT_LOST) {
-		pr_err("%s has a lost list (--lost-list): snapshots are not supported with it\n",
+		pr_err("%s has a lost list (--lost-list): snapshots can only be given to such an array at create (--lost-list --snapshots)\n",
 		       mddev);
 		goto out;
 	}

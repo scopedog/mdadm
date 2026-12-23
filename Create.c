@@ -501,15 +501,18 @@ out:
  * a crash with a member missing each row the lost list checks reads as
  * half-written: the list fills (RK_LOST_MAX blocks) and the missing member
  * cannot be rebuilt.  Read 64 blocks spread over the middle of each of the
- * @raiddisks members (spares after them are not in the array: their data
- * does not count) -- its start and end hold metadata that may be left from
- * an earlier array; the first member with one that is not zero is returned.
+ * first @ndisks members (spares follow the raid devices; their data counts
+ * only with the row map, where a rebuild onto one skips the unwritten rows
+ * and leaves it there) -- its start and end hold metadata that may be left
+ * from an earlier array; the first member with one that is not zero is
+ * returned.
  * A member that cannot be opened or read is named in a warning and not
  * counted: the check fails open (it guards against a mistake, and --force
  * skips it anyway).  Only raid devices are sampled: a journal is refused
  * with --lost-list before this, and is skipped here all the same.
+ * --add to a --lost-list --row-map array asks for its one disk (Manage.c).
  */
-static char *rk_members_hold_data(struct mddev_dev *devlist, int raiddisks)
+char *rk_members_hold_data(struct mddev_dev *devlist, int ndisks)
 {
 	struct mddev_dev *dv;
 	void *buf;
@@ -519,7 +522,7 @@ static char *rk_members_hold_data(struct mddev_dev *devlist, int raiddisks)
 		pr_err("warning: no memory to check the members for data\n");
 		return NULL;
 	}
-	for (dv = devlist, n = 0; dv && n < raiddisks; dv = dv->next) {
+	for (dv = devlist, n = 0; dv && n < ndisks; dv = dv->next) {
 		unsigned long long size, span, off;
 		int fd, i, j, bad = 0;
 
@@ -753,9 +756,8 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 			pr_err("--lost-list=stash supports at most 167 members\n");
 			return 1;
 		}
-		if (rkl >= 1 &&
-		    (s->raidkm_declustered == 1 || s->raidkm_snap_pct > 0)) {
-			pr_err("--lost-list is not supported with a declustered layout or --snapshots yet\n");
+		if (rkl >= 1 && s->raidkm_declustered == 1) {
+			pr_err("--lost-list is not supported with a declustered layout yet\n");
 			return 1;
 		}
 		/* the kernel refuses the pair at start, after every member is
@@ -785,8 +787,10 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 		}
 		/* a new row map says every row is unused: over members
 		 * that already hold data (what --assume-clean is for) a
-		 * rebuild would then skip that data */
-		if (s->raidkm_rowmap == 1 && s->assume_clean) {
+		 * rebuild would then skip that data.  --write-zeroes (it sets
+		 * --assume-clean itself) leaves no data: every row is unused
+		 * and its parity right */
+		if (s->raidkm_rowmap == 1 && s->assume_clean && !s->write_zeroes) {
 			pr_err("%s cannot be used with --assume-clean: the new row map marks every row unused, so a rebuild would skip data already on the members (the row map needs no initial sync anyway)\n",
 			       s->raidkm_snap_pct > 0 ? "--snapshots (it needs the row map)" : "--row-map");
 			return 1;
@@ -803,6 +807,24 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
 			if (held) {
 				pr_err("--lost-list cannot be used with --assume-clean over members that hold data (%s): their parity was never computed, so after a crash with a member missing every row checked reads as half-written, the list fills and the member cannot be rebuilt.  Create without --assume-clean, use --write-zeroes, or zero the members first (blkdiscard -z); --force if the parity is known to be right (a re-create over an intact array).\n",
 				       held);
+				return 1;
+			}
+		}
+		/* the row map leaves out the initial sync, so parity is never
+		 * computed for a block nobody wrote: in a row written in part,
+		 * over old data, that block looks half-written too.  Spares
+		 * as well: a rebuild skips the unwritten rows (--write-zeroes
+		 * zeroes them with the rest) */
+		if (rkl >= 1 && s->raidkm_rowmap == 1 && !s->write_zeroes &&
+		    !c->force) {
+			char *held = rk_members_hold_data(devlist,
+						s->raiddisks + s->sparedisks);
+
+			if (held) {
+				pr_err("--lost-list with %s needs members that hold no data (%s does): the row map leaves out the initial sync, so after a crash with a member missing, blocks never written read as half-written in every row written in part, and can fill the list.  Use --write-zeroes, zero the members first (blkdiscard -z), or create without %s; --force to create it anyway.\n",
+				       s->raidkm_snap_pct > 0 ? "--snapshots (it uses the row map)" : "--row-map",
+				       held,
+				       s->raidkm_snap_pct > 0 ? "--snapshots" : "--row-map");
 				return 1;
 			}
 		}

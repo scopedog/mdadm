@@ -1016,6 +1016,17 @@ int Manage_add(int fd, int tfd, struct mddev_dev *dv,
 		if (dv->failfast == FlagSet)
 			disc.state |= 1 << MD_DISK_FAILFAST;
 		dfd = dev_open(dv->devname, O_RDWR | O_EXCL|O_DIRECT);
+		/* raidkm --lost-list --row-map: the rebuild skips the rows
+		 * never written, so what the disk holds there stays, and is
+		 * taken for half-written blocks once such a row is written in
+		 * part (Create.c refuses it).  Here a member may be missing:
+		 * say so, and take the disk */
+		if (array->level == LEVEL_RAIDKM &&
+		    (array->layout & RAIDKM_LAYOUT_LOST) &&
+		    (array->layout & RAIDKM_LAYOUT_ROWMAP) &&
+		    rk_members_hold_data(dv, 1))
+			pr_err("warning: %s holds data: after a crash with a member missing, blocks never written may read as errors (--lost-list with --row-map).  Zero a disk before adding it (blkdiscard -z) to avoid this.\n",
+			       dv->devname);
 		if (tst->ss->add_to_super(tst, &disc, dfd,
 					  dv->devname, INVALID_SECTORS))
 			goto unlock;
